@@ -1,0 +1,6 @@
+.venv/
+__pycache__/
+results_*.csv
+results.csv
+asins.txt
+.DS_Store

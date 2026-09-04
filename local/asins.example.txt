@@ -1,0 +1,4 @@
+# 每行一个 ASIN,# 开头为注释
+# 示例(替换成你要监控的 ASIN):
+B0XXXXXXXX
+B0YYYYYYYY

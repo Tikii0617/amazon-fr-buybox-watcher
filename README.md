@@ -1,0 +1,68 @@
+# Amazon.fr Buybox Watcher
+
+按需查询 amazon.fr 产品的价格与 Buybox 归属:输入一组 ASIN,输出每个产品当前的
+售价、划线价、卖家(Vendu par)、配送方(Expédié par),并自动判别履约类型 ——
+Amazon 自营(Vendor)、第三方 FBA、还是卖家自发货(FBM)。
+
+提供两种使用方式:
+
+| 方式 | 适合 | 位置 |
+|---|---|---|
+| **Dust agent** | 对话式按需查询,无需本地环境 | [`dust/instruction.md`](dust/instruction.md) |
+| **本地脚本** | 批量跑、要 CSV 输出、Dust 被反爬拦截时的备用 | [`local/scrape.py`](local/scrape.py) |
+
+## 履约类型判别逻辑
+
+两种方式共用同一套规则:
+
+1. `Vendu par` 包含 "Amazon"(含 Amazon.fr、Amazon EU S.à r.l.)→ **AMZ 自营**
+   - 例外:"Amazon Seconde main" 是官方二手,单独标记,不算自营新品
+   - 辅助信号:真·Amazon 卖家名是纯文本;第三方卖家名带 `/sp?seller=` 链接
+2. 第三方卖家 + `Expédié par Amazon` → **FBA**
+3. 第三方卖家 + 卖家自己配送 → **FBM**
+4. 页面无价格/无卖家 → **无 Buybox**(本身就是值得关注的信号)
+
+注意:Buybox 会轮动,判别结果描述的是"此刻谁持有 Buybox",不代表该 ASIN 的
+供货关系。要确认某 ASIN 是否有 Amazon 在售,需查看全部卖家列表(Dust 版支持
+`查全部卖家 <ASIN>` 触发)。
+
+## Dust 用法
+
+1. 在 Dust 新建 agent,把 `dust/instruction.md` 中分隔线以下的内容粘贴到
+   Instructions。
+2. 工具勾选 **Web search & browse**,模型选旗舰档。
+3. 对话里直接发 ASIN 即可,例如:`B0XXXXXXXX B0YYYYYYYY 查一下`。
+
+设计要点(应对 Dust 单次运行时长限制):每轮最多处理 6 个 ASIN,多出的部分
+自动排队,回复"继续"处理下一批;单 ASIN 只允许一次页面访问;被验证码拦截
+最多重试一次即放弃,保证部分结果能交付。
+
+## 本地脚本用法
+
+```bash
+cd local
+python3 -m venv .venv
+.venv/bin/pip install playwright
+.venv/bin/playwright install chromium
+
+# 直接传 ASIN
+.venv/bin/python scrape.py B0XXXXXXXX B0YYYYYYYY
+
+# 或从文件批量读
+.venv/bin/python scrape.py --file asins.txt -o results.csv
+
+# 被风控时:显示浏览器窗口观察,并加大请求间隔
+.venv/bin/python scrape.py --file asins.txt --headed --min-delay 6 --max-delay 12
+```
+
+输出 CSV 字段:`asin, title, price, list_price, sold_by, shipped_by,
+fulfillment, availability, url, scraped_at, status`。
+
+## 已知限制与升级路径
+
+- 两种方式都是直接抓公开页面,Amazon 反爬较严,大批量(数千 ASIN)或高频率
+  会被验证码拦截。脚本内置随机延迟,适合几十~几百个 ASIN 的量级。
+- 需要更大规模或更高稳定性时,建议接入爬虫 API(Apify / Amazon Scraper API /
+  Rainforest 等,按结构化 JSON 返回),Dust 侧改为挂 HTTP 工具,一次调用批量
+  返回,时长限制随之消失。
+- 仅抓取公开页面数据,请遵守目标网站的使用条款,控制请求频率。
