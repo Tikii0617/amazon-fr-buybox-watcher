@@ -51,12 +51,31 @@ python3 -m venv .venv
 # 或从文件批量读
 .venv/bin/python scrape.py --file asins.txt -o results.csv
 
+# 榜单模式:抓 Best Sellers 总榜前 20 名(排名+链接+价格+卖家)
+.venv/bin/python scrape.py --bestsellers
+
+# 指定类目榜单、前 30 名,并附带卖家资料页信息
+.venv/bin/python scrape.py --bestsellers "https://www.amazon.fr/gp/bestsellers/beauty/" \
+    --top 30 --seller-details
+
 # 被风控时:显示浏览器窗口观察,并加大请求间隔
 .venv/bin/python scrape.py --file asins.txt --headed --min-delay 6 --max-delay 12
 ```
 
-输出 CSV 字段:`asin, title, price, list_price, sold_by, shipped_by,
-fulfillment, availability, url, scraped_at, status`。
+功能说明:
+
+- **配送地址**:启动时自动把会话的配送地址设为法国邮编(`--zip`,默认 75001)。
+  不设的话非法国 IP 会话默认地址可能在国外,不可配送的商品会被隐藏 Buybox 价格。
+- **榜单模式** `--bestsellers [URL]`:抓 Best Sellers 页(默认总榜,可传任意类目
+  榜单 URL),自动滚动加载,提取排名和 ASIN 后逐个抓产品页,`--top` 控制数量。
+- **卖家资料** `--seller-details`:对每个第三方卖家额外抓一次资料页
+  (`/sp?seller=ID`),提取欧盟 DSA 要求公示的企业信息:公司名、经营类型、
+  工商注册号、VAT 号、电话、邮箱、营业地址。同一卖家只抓一次;各字段以卖家
+  实际公示为准,少数卖家只公示部分字段;Amazon 自营无资料页,相应列为空。
+
+输出 CSV 字段:`rank, asin, title, price, list_price, sold_by, shipped_by,
+fulfillment, availability, url, scraped_at, status, seller_id, seller_url,
+business_name, business_type, reg_number, vat_number, phone, email, address`。
 
 ## 已知限制与升级路径
 

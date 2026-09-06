@@ -4,6 +4,8 @@
 用法:
     python scrape.py B0XXXXXXXX B0YYYYYYYY        # 直接传 ASIN
     python scrape.py --file asins.txt             # 从文件读(每行一个 ASIN,# 开头为注释)
+    python scrape.py --bestsellers                # 抓总榜 Top 20 的链接+卖家信息
+    python scrape.py --bestsellers URL --top 30   # 抓指定类目榜单前 30 名
     python scrape.py --file asins.txt --headed    # 显示浏览器窗口(被风控时用这个观察)
     python scrape.py --file asins.txt -o out.csv  # 指定输出文件
 
@@ -31,19 +33,33 @@ UA = (
 )
 
 FIELDS = [
-    "asin", "title", "price", "list_price", "sold_by", "shipped_by",
+    "rank", "asin", "title", "price", "list_price", "sold_by", "shipped_by",
     "fulfillment", "availability", "url", "scraped_at", "status",
+    "seller_id", "seller_url", "business_name", "business_type",
+    "reg_number", "vat_number", "phone", "email", "address",
 ]
+
+DEFAULT_BESTSELLERS_URL = "https://www.amazon.fr/gp/bestsellers/"
 
 
 def parse_args():
     p = argparse.ArgumentParser(description="Scrape amazon.fr price & buybox")
     p.add_argument("asins", nargs="*", help="ASIN 列表")
     p.add_argument("--file", help="包含 ASIN 的文件,每行一个")
+    p.add_argument("--bestsellers", nargs="?", const=DEFAULT_BESTSELLERS_URL,
+                   metavar="URL",
+                   help="抓取畅销榜:不带值抓总榜,或传某类目榜单 URL")
+    p.add_argument("--top", type=int, default=20,
+                   help="榜单模式下抓前几名(默认 20)")
     p.add_argument("-o", "--output", default=None, help="输出 CSV 路径")
     p.add_argument("--headed", action="store_true", help="显示浏览器窗口")
     p.add_argument("--min-delay", type=float, default=3.0)
     p.add_argument("--max-delay", type=float, default=8.0)
+    p.add_argument("--zip", default="75001",
+                   help="法国邮编,用于设置配送地址(默认 75001 巴黎)")
+    p.add_argument("--seller-details", action="store_true",
+                   help="额外抓取第三方卖家资料页(公司名/地址/电话/邮箱/VAT),"
+                        "同一卖家只抓一次")
     return p.parse_args()
 
 
@@ -85,23 +101,130 @@ def accept_cookies(page):
             return
 
 
+def set_delivery_location(page, zip_code: str, attempts: int = 3) -> bool:
+    """把配送地址设为法国邮编。不设的话,非法国 IP 会话默认地址可能是国外,
+    不可配送的商品会被隐藏 Buybox 价格。返回是否成功。"""
+    for attempt in range(1, attempts + 1):
+        try:
+            page.goto("https://www.amazon.fr/", timeout=45000,
+                      wait_until="domcontentloaded")
+            accept_cookies(page)
+            if is_blocked(page):
+                return False
+            # 已经是目标邮编就不用再设了
+            loc = text_or_none(page, "#glow-ingress-line2")
+            if loc and zip_code in loc.replace(" ", ""):
+                return True
+            page.wait_for_selector("#nav-global-location-popover-link",
+                                   timeout=10000)
+            page.click("#nav-global-location-popover-link")
+            page.wait_for_selector("#GLUXZipUpdateInput",
+                                   state="visible", timeout=10000)
+            page.fill("#GLUXZipUpdateInput", zip_code)
+            page.keyboard.press("Enter")
+            page.wait_for_timeout(2000)
+            for sel in ("button[name='glowDoneButton']", "#GLUXConfirmClose",
+                     ".a-popover-footer input[type='submit']"):
+                btn = page.query_selector(sel)
+                if btn:
+                    try:
+                        btn.click(timeout=3000)
+                    except Exception:
+                        pass
+                    break
+            page.wait_for_timeout(1500)
+            # 重新加载首页验证 glow 栏里确实是这个邮编
+            page.goto("https://www.amazon.fr/", timeout=45000,
+                      wait_until="domcontentloaded")
+            loc = text_or_none(page, "#glow-ingress-line2")
+            if loc and zip_code in loc.replace(" ", ""):
+                return True
+        except Exception:
+            pass
+        if attempt < attempts:
+            page.wait_for_timeout(1500)
+    return False
+
+
+def collect_bestsellers(page, url: str, top_n: int) -> list[tuple[int, str]]:
+    """抓榜单页,返回 [(排名, ASIN), ...],按排名升序,最多 top_n 个。"""
+    page.goto(url, timeout=45000, wait_until="domcontentloaded")
+    accept_cookies(page)
+    if is_blocked(page):
+        print("! 榜单页被验证码拦截", file=sys.stderr)
+        return []
+    # 榜单是懒加载的,滚动几次把 50 名都加载出来
+    for _ in range(6):
+        page.mouse.wheel(0, 2500)
+        page.wait_for_timeout(700)
+
+    results: list[tuple[int, str]] = []
+    seen: set[str] = set()
+    for item in page.query_selector_all("#gridItemRoot"):
+        rank_el = item.query_selector(".zg-bdg-text")
+        link = item.query_selector("a[href*='/dp/']")
+        if not link:
+            continue
+        m = re.search(r"/dp/([A-Z0-9]{10})", link.get_attribute("href") or "")
+        if not m or m.group(1) in seen:
+            continue
+        rank = None
+        if rank_el:
+            rm = re.search(r"\d+", rank_el.inner_text())
+            rank = int(rm.group()) if rm else None
+        seen.add(m.group(1))
+        results.append((rank or len(results) + 1, m.group(1)))
+
+    if not results:  # 页面结构变了就退回正则兜底,按出现顺序编排名
+        for i, asin in enumerate(
+            dict.fromkeys(re.findall(r"/dp/([A-Z0-9]{10})", page.content())), 1
+        ):
+            results.append((i, asin))
+
+    results.sort(key=lambda x: x[0])
+    return results[:top_n]
+
+
 def is_blocked(page) -> bool:
     if "validateCaptcha" in page.url or "/errors/" in page.url:
         return True
     return page.query_selector("form[action*='validateCaptcha']") is not None
 
 
+def _to_float(price_text: str | None) -> float | None:
+    """'1 234,56€' → 1234.56;解析失败返回 None。"""
+    if not price_text:
+        return None
+    m = re.search(r"[\d\s.]*\d(?:,\d+)?", price_text)
+    if not m:
+        return None
+    try:
+        return float(m.group().replace(" ", "").replace(".", "").replace(",", "."))
+    except ValueError:
+        return None
+
+
 def extract_price(page) -> tuple[str | None, str | None]:
     """返回 (现价, 划线价)。"""
-    price = None
+    price = list_price = None
     for scope in ("#corePriceDisplay_desktop_feature_div", "#corePrice_feature_div",
                   "#apex_desktop", "#buybox"):
         price = text_or_none(page, f"{scope} .a-price:not([data-a-strike]) .a-offscreen")
         if price:
+            # 划线价优先在同一个价格区块里找,避免抓到推荐位里无关的划线价
+            list_price = text_or_none(
+                page,
+                f"{scope} .basisPrice .a-offscreen, "
+                f"{scope} span[data-a-strike='true'] .a-offscreen",
+            )
             break
-    list_price = text_or_none(
-        page, ".basisPrice .a-offscreen, span[data-a-strike='true'] .a-offscreen"
-    )
+    if price and not list_price:
+        # .basisPrice 只出现在主价格区,全局兜底是安全的
+        list_price = text_or_none(page, ".basisPrice .a-offscreen")
+    if price and list_price and _to_float(list_price) is not None:
+        p, lp = _to_float(price), _to_float(list_price)
+        if p is not None and lp <= p:
+            list_price = None  # 划线价不可能低于现价,判定为抓错元素
     return price, list_price
 
 
@@ -132,6 +255,75 @@ def extract_buybox(page) -> tuple[str | None, str | None]:
                 if m3:
                     shipped_by = shipped_by or m3.group(1)
     return sold_by, shipped_by
+
+
+def extract_seller_id(page) -> str | None:
+    """从产品页的卖家链接里提取 seller id(Amazon 自营无此链接,返回 None)。"""
+    link = page.query_selector(
+        "#sellerProfileTriggerId, "
+        "#merchantInfoFeature_feature_div a[href*='seller='], "
+        "#merchant-info a[href*='seller=']"
+    )
+    if not link:
+        return None
+    m = re.search(r"seller=([A-Z0-9]+)", link.get_attribute("href") or "")
+    return m.group(1) if m else None
+
+
+SELLER_LABELS = {
+    "Nom commercial": "business_name",
+    "Type d'activité": "business_type",
+    "Numéro de registre de commerce": "reg_number",
+    "Numéro TVA": "vat_number",
+    "Numéro de téléphone": "phone",
+    "E-mail": "email",
+}
+
+
+def scrape_seller_details(page, seller_id: str) -> dict:
+    """抓卖家资料页的公示企业信息(欧盟 DSA 要求公开)。"""
+    out = {v: None for v in SELLER_LABELS.values()}
+    out["address"] = None
+    container = None
+    for attempt in range(2):
+        try:
+            page.goto(f"https://www.amazon.fr/sp?seller={seller_id}",
+                      timeout=45000, wait_until="domcontentloaded")
+        except PWTimeout:
+            continue
+        if is_blocked(page):
+            return out
+        try:
+            container = page.wait_for_selector(
+                "#page-section-detail-seller-info, .spp-detail-seller-info",
+                timeout=12000,
+            )
+        except PWTimeout:
+            container = None
+        if container:
+            break
+        page.wait_for_timeout(2000)
+    if not container:
+        return out
+    lines = [ln.strip() for ln in container.inner_text().splitlines() if ln.strip()]
+    addr_lines, in_addr = [], False
+    for ln in lines:
+        if ln.startswith("Ce vendeur"):
+            break
+        if ln.startswith("Adresse commerciale"):
+            in_addr = True
+            continue
+        matched = False
+        for label, key in SELLER_LABELS.items():
+            if ln.startswith(label):
+                out[key] = ln.split(":", 1)[-1].strip() or None
+                matched = True
+                in_addr = False
+                break
+        if in_addr and not matched:
+            addr_lines.append(ln)
+    out["address"] = ", ".join(addr_lines) or None
+    return out
 
 
 def classify_fulfillment(sold_by: str | None, shipped_by: str | None) -> str:
@@ -179,6 +371,9 @@ def scrape_one(page, asin: str) -> dict:
     row["sold_by"], row["shipped_by"] = sold_by, shipped_by
     row["fulfillment"] = classify_fulfillment(sold_by, shipped_by)
     row["availability"] = text_or_none(page, "#availability span")
+    row["seller_id"] = extract_seller_id(page)
+    if row["seller_id"]:
+        row["seller_url"] = f"https://www.amazon.fr/sp?seller={row['seller_id']}"
 
     if not row["price"] and title:
         row["status"] = "no_buybox(无价格,可能无货或无 Buybox)"
@@ -190,7 +385,7 @@ def scrape_one(page, asin: str) -> dict:
 def main():
     args = parse_args()
     asins = load_asins(args)
-    if not asins:
+    if not asins and not args.bestsellers:
         print("没有可抓取的 ASIN。用法见 --help", file=sys.stderr)
         sys.exit(1)
 
@@ -213,14 +408,45 @@ def main():
         )
         page = ctx.new_page()
 
-        for i, asin in enumerate(asins, 1):
-            print(f"[{i}/{len(asins)}] {asin} ...", end=" ", flush=True)
+        if set_delivery_location(page, args.zip):
+            print(f"配送地址已设为法国 {args.zip}")
+        else:
+            print("! 配送地址设置失败,继续抓取 — 不可配送到默认地区的商品可能显示无价格",
+                  file=sys.stderr)
+
+        targets: list[tuple[int | None, str]] = [(None, a) for a in asins]
+        if args.bestsellers:
+            print(f"抓取榜单: {args.bestsellers} (前 {args.top} 名)")
+            ranked = collect_bestsellers(page, args.bestsellers, args.top)
+            print(f"榜单上找到 {len(ranked)} 个产品")
+            known = {a for _, a in targets}
+            targets += [(r, a) for r, a in ranked if a not in known]
+
+        for i, (rank, asin) in enumerate(targets, 1):
+            prefix = f"#{rank} " if rank else ""
+            print(f"[{i}/{len(targets)}] {prefix}{asin} ...", end=" ", flush=True)
             row = scrape_one(page, asin)
+            row["rank"] = rank
             rows.append(row)
             print(f"{row['status']} | {row['price'] or '-'} | "
                   f"{row['fulfillment'] or '-'} | vendu par: {row['sold_by'] or '-'}")
-            if i < len(asins):
+            if i < len(targets):
                 time.sleep(random.uniform(args.min_delay, args.max_delay))
+
+        if args.seller_details:
+            seller_ids = list(dict.fromkeys(
+                r["seller_id"] for r in rows if r["seller_id"]
+            ))
+            print(f"\n抓取 {len(seller_ids)} 个第三方卖家的资料页 ...")
+            cache: dict[str, dict] = {}
+            for j, sid in enumerate(seller_ids, 1):
+                time.sleep(random.uniform(args.min_delay, args.max_delay))
+                cache[sid] = scrape_seller_details(page, sid)
+                name = cache[sid].get("business_name") or "未取到"
+                print(f"  [{j}/{len(seller_ids)}] {sid}: {name}")
+            for r in rows:
+                if r["seller_id"] in cache:
+                    r.update(cache[r["seller_id"]])
 
         browser.close()
 
