@@ -1,4 +1,4 @@
-# 每行一个 ASIN,# 开头为注释
-# 示例(替换成你要监控的 ASIN):
+# One ASIN per line; lines starting with # are ignored.
+# Replace these with the ASINs you want to track:
 B0XXXXXXXX
 B0YYYYYYYY

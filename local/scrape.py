@@ -1,16 +1,21 @@
 #!/usr/bin/env python3
-"""Amazon.fr 产品价格与 Buybox 抓取脚本。
+"""Amazon.fr bestseller & buybox scraper.
 
-用法:
-    python scrape.py B0XXXXXXXX B0YYYYYYYY        # 直接传 ASIN
-    python scrape.py --file asins.txt             # 从文件读(每行一个 ASIN,# 开头为注释)
-    python scrape.py --list-categories            # 列出全部类目榜单 URL
-    python scrape.py --bestsellers CAT_URL --top 30   # 抓某类目榜单前 30 名(自动翻页)
-    python scrape.py --file asins.txt --headed    # 显示浏览器窗口(被风控时用这个观察)
-    python scrape.py --file asins.txt -o out.csv  # 指定输出文件
+Interactive mode (conversational agent):
+    python scrape.py                              # asks for your name, a run
+                                                  # label, a category, and size
 
-输出: CSV,包含 ASIN、标题、价格、划线价、卖家、配送方、履约类型(AMZ/FBA/FBM)、
-有货状态、抓取时间。同时在终端打印摘要。
+Command-line mode:
+    python scrape.py B0XXXXXXXX B0YYYYYYYY        # scrape specific ASINs
+    python scrape.py --file asins.txt             # one ASIN per line (# = comment)
+    python scrape.py --list-categories            # print every category list URL
+    python scrape.py --bestsellers CAT_URL --top 30   # a category list (paginates)
+    python scrape.py --file asins.txt --headed    # show the browser window
+    python scrape.py --file asins.txt -o out.csv  # choose the output file
+
+Output: a CSV with rank, ASIN, title, price, list price, seller, shipper,
+fulfilment type (AMZ/FBA/FBM), availability and timestamps -- plus a summary
+table printed to the terminal and a line appended to the run log.
 """
 
 import argparse
@@ -33,36 +38,51 @@ UA = (
 )
 
 FIELDS = [
-    "rank", "asin", "title", "price", "list_price", "sold_by", "shipped_by",
-    "fulfillment", "availability", "url", "scraped_at", "status",
+    "run_label", "requested_by", "run_started_at", "rank", "asin", "title",
+    "price", "list_price", "sold_by", "shipped_by", "fulfillment",
+    "availability", "url", "scraped_at", "status",
     "seller_id", "seller_url", "business_name", "business_type",
     "reg_number", "vat_number", "phone", "email", "address",
 ]
 
 DEFAULT_BESTSELLERS_URL = "https://www.amazon.fr/gp/bestsellers/"
+RUN_LOG = Path(__file__).resolve().parent / "run_log.csv"
+RUN_LOG_FIELDS = [
+    "run_label", "requested_by", "started_at", "finished_at", "duration_sec",
+    "source", "requested_count", "scraped_count", "ok_count",
+    "third_party_count", "amazon_count", "output_file",
+]
 
 
 def parse_args():
-    p = argparse.ArgumentParser(description="Scrape amazon.fr price & buybox")
-    p.add_argument("asins", nargs="*", help="ASIN 列表")
-    p.add_argument("--file", help="包含 ASIN 的文件,每行一个")
+    p = argparse.ArgumentParser(
+        description="Scrape amazon.fr prices, buybox ownership and seller details"
+    )
+    p.add_argument("asins", nargs="*", help="ASINs to scrape")
+    p.add_argument("--file", help="file with one ASIN per line")
     p.add_argument("--bestsellers", nargs="?", const=DEFAULT_BESTSELLERS_URL,
                    metavar="URL",
-                   help="抓取某个类目的畅销榜(需传类目榜单 URL;"
-                        "用 --list-categories 查看可用 URL)")
+                   help="scrape a category bestseller list (pass a category URL; "
+                        "see --list-categories)")
     p.add_argument("--top", type=int, default=20,
-                   help="榜单模式下抓前几名(默认 20)")
+                   help="how many ranked items to take (default 20)")
     p.add_argument("--list-categories", action="store_true",
-                   help="列出所有类目榜单及其 URL 后退出")
-    p.add_argument("-o", "--output", default=None, help="输出 CSV 路径")
-    p.add_argument("--headed", action="store_true", help="显示浏览器窗口")
+                   help="print every category list and its URL, then exit")
+    p.add_argument("-i", "--interactive", action="store_true",
+                   help="conversational mode: prompts for name, label, category")
+    p.add_argument("--label", default=None,
+                   help="a name for this run (goes into the log and filename)")
+    p.add_argument("--by", default=None, help="who requested this run")
+    p.add_argument("-o", "--output", default=None, help="output CSV path")
+    p.add_argument("--headed", action="store_true", help="show the browser window")
     p.add_argument("--min-delay", type=float, default=3.0)
     p.add_argument("--max-delay", type=float, default=8.0)
     p.add_argument("--zip", default="75001",
-                   help="法国邮编,用于设置配送地址(默认 75001 巴黎)")
+                   help="French postcode for the delivery address (default 75001)")
     p.add_argument("--seller-details", action="store_true",
-                   help="额外抓取第三方卖家资料页(公司名/地址/电话/邮箱/VAT),"
-                        "同一卖家只抓一次")
+                   help="also scrape each third-party seller's profile page "
+                        "(company name, address, phone, email, VAT); one visit "
+                        "per seller")
     return p.parse_args()
 
 
@@ -80,7 +100,7 @@ def load_asins(args) -> list[str]:
             seen.add(a)
             out.append(a)
         elif a not in seen:
-            print(f"  ! 跳过无效 ASIN: {a}", file=sys.stderr)
+            print(f"  ! skipping invalid ASIN: {a}", file=sys.stderr)
     return out
 
 
@@ -93,8 +113,8 @@ def text_or_none(page, selector: str) -> str | None:
 
 
 def dismiss_cookies(page) -> bool:
-    """关掉 cookie 同意横幅。优先点"拒绝全部"(只保留必要 cookie),
-    没有该按钮时才退回"接受"。横幅不处理会挡住榜单内容渲染。"""
+    """Close the cookie banner, preferring "reject all" so only essential
+    cookies are set. Left open, the banner can block list rendering."""
     for sel in ("#sp-cc-rejectall-link", "#sp-cc-accept", "input[name='accept']"):
         btn = page.query_selector(sel)
         if btn:
@@ -108,8 +128,9 @@ def dismiss_cookies(page) -> bool:
 
 
 def set_delivery_location(page, zip_code: str, attempts: int = 3) -> bool:
-    """把配送地址设为法国邮编。不设的话,非法国 IP 会话默认地址可能是国外,
-    不可配送的商品会被隐藏 Buybox 价格。返回是否成功。"""
+    """Set the session's delivery address to a French postcode. Without it a
+    non-French session may default abroad, and Amazon hides the buybox price
+    for anything it cannot ship there."""
     for attempt in range(1, attempts + 1):
         try:
             page.goto("https://www.amazon.fr/", timeout=45000,
@@ -117,10 +138,9 @@ def set_delivery_location(page, zip_code: str, attempts: int = 3) -> bool:
             dismiss_cookies(page)
             if is_blocked(page):
                 return False
-            # 已经是目标邮编就不用再设了
             loc = text_or_none(page, "#glow-ingress-line2")
             if loc and zip_code in loc.replace(" ", ""):
-                return True
+                return True  # already set
             page.wait_for_selector("#nav-global-location-popover-link",
                                    timeout=10000)
             page.click("#nav-global-location-popover-link")
@@ -130,7 +150,7 @@ def set_delivery_location(page, zip_code: str, attempts: int = 3) -> bool:
             page.keyboard.press("Enter")
             page.wait_for_timeout(2000)
             for sel in ("button[name='glowDoneButton']", "#GLUXConfirmClose",
-                     ".a-popover-footer input[type='submit']"):
+                        ".a-popover-footer input[type='submit']"):
                 btn = page.query_selector(sel)
                 if btn:
                     try:
@@ -139,7 +159,7 @@ def set_delivery_location(page, zip_code: str, attempts: int = 3) -> bool:
                         pass
                     break
             page.wait_for_timeout(1500)
-            # 重新加载首页验证 glow 栏里确实是这个邮编
+            # Reload and confirm the glow bar really shows this postcode
             page.goto("https://www.amazon.fr/", timeout=45000,
                       wait_until="domcontentloaded")
             loc = text_or_none(page, "#glow-ingress-line2")
@@ -154,7 +174,7 @@ def set_delivery_location(page, zip_code: str, attempts: int = 3) -> bool:
 
 def scroll_until_loaded(page, item_sel: str = "#gridItemRoot",
                         max_rounds: int = 25) -> int:
-    """榜单是懒加载的,滚到底直到数量不再增长。返回最终 item 数。"""
+    """Lists lazy-load: scroll to the bottom until the count stops growing."""
     prev, stable = -1, 0
     for _ in range(max_rounds):
         page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
@@ -171,7 +191,7 @@ def scroll_until_loaded(page, item_sel: str = "#gridItemRoot",
 
 
 def parse_bestseller_page(page) -> list[tuple[int, str]]:
-    """从当前榜单页提取 [(排名, ASIN), ...]。"""
+    """Extract [(rank, ASIN), ...] from the current list page."""
     results: list[tuple[int, str]] = []
     seen: set[str] = set()
     for item in page.query_selector_all("#gridItemRoot"):
@@ -192,7 +212,7 @@ def parse_bestseller_page(page) -> list[tuple[int, str]]:
 
 
 def next_page_url(page) -> str | None:
-    """榜单底部的"下一页"链接;已是最后一页返回 None。"""
+    """The list's "next page" link; None when on the last page."""
     last = page.query_selector("li.a-last")
     if not last or "a-disabled" in (last.get_attribute("class") or ""):
         return None
@@ -204,7 +224,7 @@ def next_page_url(page) -> str | None:
 
 
 def list_categories(page) -> list[tuple[str, str]]:
-    """从榜单首页抓取所有类目榜单入口,返回 [(类目名, URL), ...]。"""
+    """Collect every category list entry from the bestsellers landing page."""
     try:
         page.goto(DEFAULT_BESTSELLERS_URL, timeout=45000,
                   wait_until="domcontentloaded")
@@ -214,7 +234,8 @@ def list_categories(page) -> list[tuple[str, str]]:
         page.goto(DEFAULT_BESTSELLERS_URL, timeout=45000,
                   wait_until="domcontentloaded")
     page.wait_for_timeout(1500)
-    # 同一类目会被多个链接指向("Voir plus"等),按 URL 去重并保留有意义的名字
+    # Several links point at the same category ("Voir plus" etc.): dedupe by
+    # URL and keep the meaningful name.
     by_url: dict[str, str] = {}
     for a in page.query_selector_all("a[href*='bestsellers/']"):
         href = (a.get_attribute("href") or "").split("?")[0].split("/ref")[0]
@@ -230,8 +251,9 @@ def list_categories(page) -> list[tuple[str, str]]:
 
 
 def is_directory_page(page) -> bool:
-    """榜单首页是类目导航页:商品只在各类目轮播里(排名按类目重复 1-5),
-    不是一个连续排行榜,不能当榜单解析。"""
+    """The bestsellers landing page is a category directory: products sit in
+    per-category carousels whose ranks restart at 1, so it is not one ranked
+    list and must not be parsed as one."""
     return (not page.query_selector("#gridItemRoot")) and bool(
         page.query_selector(".a-carousel-card .p13n-sc-uncoverable-faceout")
     )
@@ -239,10 +261,11 @@ def is_directory_page(page) -> bool:
 
 def collect_bestsellers(page, url: str, top_n: int,
                         max_pages: int = 5) -> list[tuple[int, str]]:
-    """抓榜单(自动翻页直到凑够 top_n),返回按排名升序的 [(排名, ASIN), ...]。
+    """Scrape a category list, paginating until top_n items are collected.
 
-    榜单每页实际渲染约 38 个(Amazon 侧行为,非全部 50),所以 top_n 更大时
-    必须翻页。类目无效或页面结构变化时返回空列表并打印原因。
+    Each list page only renders ~38 entries (Amazon's own behaviour, not the
+    full 50), so larger top_n values require following the next-page link.
+    Returns [] with a printed reason when the URL is not a ranked list.
     """
     collected: dict[str, int] = {}   # asin -> rank
     page_url, pages = url, 0
@@ -251,38 +274,39 @@ def collect_bestsellers(page, url: str, top_n: int,
         try:
             page.goto(page_url, timeout=45000, wait_until="domcontentloaded")
         except PWTimeout:
-            print(f"! 榜单页加载超时: {page_url}", file=sys.stderr)
+            print(f"! list page timed out: {page_url}", file=sys.stderr)
             break
         if dismiss_cookies(page):
-            # 点掉横幅会触发跳转,重新载入本页再解析
+            # Dismissing the banner navigates; reload before parsing
             try:
                 page.goto(page_url, timeout=45000, wait_until="domcontentloaded")
             except PWTimeout:
-                print(f"! 榜单页重载超时: {page_url}", file=sys.stderr)
+                print(f"! list page reload timed out: {page_url}", file=sys.stderr)
                 break
         if is_blocked(page):
-            print("! 榜单页被验证码拦截", file=sys.stderr)
+            print("! list page hit a CAPTCHA", file=sys.stderr)
             break
         pages += 1
 
         if "introuvable" in (page.title() or "").lower():
-            print(f"! 榜单 URL 无效(页面不存在): {page_url}", file=sys.stderr)
+            print(f"! invalid list URL (page does not exist): {page_url}",
+                  file=sys.stderr)
             break
 
         if pages == 1 and is_directory_page(page):
-            print("! 这是榜单首页(类目导航页),不是某个类目的排行榜 —— "
-                  "它只按类目展示轮播,排名会重复。\n"
-                  "  请指定一个类目榜单 URL,例如:\n"
+            print("! This is the bestsellers landing page (a category "
+                  "directory), not one category's ranked list -- it only shows "
+                  "per-category carousels whose ranks repeat.\n"
+                  "  Pass a category URL instead, e.g.\n"
                   "    --bestsellers https://www.amazon.fr/gp/bestsellers/beauty/\n"
-                  "  用 --list-categories 可列出全部类目及其 URL。",
-                  file=sys.stderr)
+                  "  Use --list-categories to see them all.", file=sys.stderr)
             break
 
         scroll_until_loaded(page)
         batch = parse_bestseller_page(page)
         if not batch:
-            print(f"! 第 {pages} 页没解析到商品 — 类目 URL 可能无效,"
-                  f"或页面结构已变化: {page_url}", file=sys.stderr)
+            print(f"! no products parsed on page {pages} -- the category URL may "
+                  f"be invalid or the layout changed: {page_url}", file=sys.stderr)
             break
         for rank, asin in batch:
             collected.setdefault(asin, rank)
@@ -290,8 +314,9 @@ def collect_bestsellers(page, url: str, top_n: int,
 
     results = sorted(((r, a) for a, r in collected.items()), key=lambda x: x[0])
     if results and len(results) < top_n:
-        print(f"  提示: 榜单共取到 {len(results)} 个(少于请求的 {top_n}),"
-              f"已翻 {pages} 页 — 该类目可用条目就这么多")
+        print(f"  note: collected {len(results)} items (fewer than the {top_n} "
+              f"requested) across {pages} page(s) -- that is all this category "
+              f"offers")
     return results[:top_n]
 
 
@@ -302,7 +327,7 @@ def is_blocked(page) -> bool:
 
 
 def _to_float(price_text: str | None) -> float | None:
-    """'1 234,56€' → 1234.56;解析失败返回 None。"""
+    """'1 234,56€' -> 1234.56; None when it cannot be parsed."""
     if not price_text:
         return None
     m = re.search(r"[\d\s.]*\d(?:,\d+)?", price_text)
@@ -315,13 +340,14 @@ def _to_float(price_text: str | None) -> float | None:
 
 
 def extract_price(page) -> tuple[str | None, str | None]:
-    """返回 (现价, 划线价)。"""
+    """Return (current price, struck-through list price)."""
     price = list_price = None
     for scope in ("#corePriceDisplay_desktop_feature_div", "#corePrice_feature_div",
                   "#apex_desktop", "#buybox"):
         price = text_or_none(page, f"{scope} .a-price:not([data-a-strike]) .a-offscreen")
         if price:
-            # 划线价优先在同一个价格区块里找,避免抓到推荐位里无关的划线价
+            # Look for the list price inside the same block first, so we do not
+            # pick up an unrelated struck-through price from a recommendation
             list_price = text_or_none(
                 page,
                 f"{scope} .basisPrice .a-offscreen, "
@@ -329,17 +355,17 @@ def extract_price(page) -> tuple[str | None, str | None]:
             )
             break
     if price and not list_price:
-        # .basisPrice 只出现在主价格区,全局兜底是安全的
+        # .basisPrice only appears in the main price block, so this is safe
         list_price = text_or_none(page, ".basisPrice .a-offscreen")
     if price and list_price and _to_float(list_price) is not None:
         p, lp = _to_float(price), _to_float(list_price)
         if p is not None and lp <= p:
-            list_price = None  # 划线价不可能低于现价,判定为抓错元素
+            list_price = None  # a list price below the current price is a mis-grab
     return price, list_price
 
 
 def extract_buybox(page) -> tuple[str | None, str | None]:
-    """返回 (Vendu par, Expédié par)。兼容新旧两种页面布局。"""
+    """Return (Vendu par, Expédié par), handling both page layouts."""
     sold_by = text_or_none(
         page,
         "#merchantInfoFeature_feature_div .offer-display-feature-text-message, "
@@ -350,7 +376,7 @@ def extract_buybox(page) -> tuple[str | None, str | None]:
         "#fulfillerInfoFeature_feature_div .offer-display-feature-text-message",
     )
     if not sold_by or not shipped_by:
-        # 旧布局: "Expédié et vendu par Amazon" 一整句在 merchant-info 里
+        # Older layout: "Expédié et vendu par Amazon" as one sentence
         merchant = text_or_none(page, "#merchant-info")
         if merchant:
             m = re.search(r"[Ee]xpédié(?:\s+et\s+vendu)?\s+par\s+(.+?)(?:\.|$)", merchant)
@@ -368,7 +394,8 @@ def extract_buybox(page) -> tuple[str | None, str | None]:
 
 
 def extract_seller_id(page) -> str | None:
-    """从产品页的卖家链接里提取 seller id(Amazon 自营无此链接,返回 None)。"""
+    """Seller id from the product page's seller link (None when Amazon sells
+    it directly -- first-party listings have no seller profile link)."""
     link = page.query_selector(
         "#sellerProfileTriggerId, "
         "#merchantInfoFeature_feature_div a[href*='seller='], "
@@ -391,7 +418,7 @@ SELLER_LABELS = {
 
 
 def scrape_seller_details(page, seller_id: str) -> dict:
-    """抓卖家资料页的公示企业信息(欧盟 DSA 要求公开)。"""
+    """Scrape the business information a seller must publish under EU rules."""
     out = {v: None for v in SELLER_LABELS.values()}
     out["address"] = None
     container = None
@@ -441,12 +468,12 @@ def classify_fulfillment(sold_by: str | None, shipped_by: str | None) -> str:
         return bool(s) and "amazon" in s.lower()
 
     if is_amazon(sold_by):
-        return "AMZ(自营/VC)"
+        return "AMZ (first-party/VC)"
     if sold_by and is_amazon(shipped_by):
         return "FBA"
     if sold_by:
-        return "FBM(卖家自发货)"
-    return "未知"
+        return "FBM (seller-fulfilled)"
+    return "unknown"
 
 
 def scrape_one(page, asin: str) -> dict:
@@ -456,7 +483,8 @@ def scrape_one(page, asin: str) -> dict:
     row["scraped_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
 
     try:
-        page.goto(BASE_URL.format(asin=asin), timeout=45000, wait_until="domcontentloaded")
+        page.goto(BASE_URL.format(asin=asin), timeout=45000,
+                  wait_until="domcontentloaded")
     except PWTimeout:
         row["status"] = "timeout"
         return row
@@ -464,16 +492,15 @@ def scrape_one(page, asin: str) -> dict:
     dismiss_cookies(page)
 
     if is_blocked(page):
-        row["status"] = "blocked(验证码)"
+        row["status"] = "blocked (CAPTCHA)"
         return row
 
     title = text_or_none(page, "#productTitle")
     if not title:
-        # 可能是 404 / 狗狗页
         if page.query_selector("img[alt*='Chiens'], #g > div > a > img"):
             row["status"] = "not_found"
             return row
-        row["status"] = "no_title(页面结构异常)"
+        row["status"] = "no_title (unexpected layout)"
     row["title"] = title
 
     row["price"], row["list_price"] = extract_price(page)
@@ -486,21 +513,240 @@ def scrape_one(page, asin: str) -> dict:
         row["seller_url"] = f"https://www.amazon.fr/sp?seller={row['seller_id']}"
 
     if not row["price"] and title:
-        row["status"] = "no_buybox(无价格,可能无货或无 Buybox)"
+        row["status"] = "no_buybox (no price; out of stock or no buybox)"
     elif title:
         row["status"] = "ok"
     return row
 
 
+# --------------------------------------------------------------------------
+# Interactive mode
+# --------------------------------------------------------------------------
+
+def ask(prompt: str, default: str | None = None) -> str:
+    suffix = f" [{default}]" if default else ""
+    while True:
+        try:
+            answer = input(f"{prompt}{suffix}: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print("\nCancelled.")
+            sys.exit(0)
+        if answer:
+            return answer
+        if default is not None:
+            return default
+
+
+def ask_yes_no(prompt: str, default: bool = True) -> bool:
+    d = "Y/n" if default else "y/N"
+    while True:
+        try:
+            answer = input(f"{prompt} [{d}]: ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            print("\nCancelled.")
+            sys.exit(0)
+        if not answer:
+            return default
+        if answer in ("y", "yes"):
+            return True
+        if answer in ("n", "no"):
+            return False
+
+
+def choose_category(page) -> str | None:
+    """Show the category list and let the user pick a number or paste a URL."""
+    print("\nLoading the category list from amazon.fr ...")
+    cats = list_categories(page)
+    if not cats:
+        print("! Could not load categories (blocked, or the layout changed).",
+              file=sys.stderr)
+        url = ask("Paste a category bestseller URL instead (or press Ctrl-C to quit)")
+        return url or None
+
+    print(f"\n{len(cats)} categories available:\n")
+    half = (len(cats) + 1) // 2
+    for i in range(half):
+        left = f"{i+1:2d}. {cats[i][0]}"
+        right = ""
+        if i + half < len(cats):
+            right = f"{i+half+1:2d}. {cats[i+half][0]}"
+        print(f"  {left:<40}{right}")
+
+    print("\nPick a number, or paste any category / sub-category URL.")
+    while True:
+        answer = ask("Category")
+        if answer.startswith("http"):
+            return answer
+        if answer.isdigit() and 1 <= int(answer) <= len(cats):
+            name, url = cats[int(answer) - 1]
+            print(f"  -> {name}: {url}")
+            return url
+        print("  Please enter a number from the list, or a full URL.")
+
+
+def run_interactive(args, page) -> dict:
+    """Ask the questions and return the settings for this run."""
+    print("=" * 62)
+    print("  Amazon.fr Bestseller & Buybox Agent")
+    print("=" * 62)
+
+    who = ask("\nWhat should I call you?", "there")
+    print(f"\nHi {who}. I'll pull a category's bestseller list and report the "
+          f"price and who owns the buybox for each product.")
+
+    label = ask("\nGive this run a label (used in the log and filename)",
+                f"{datetime.now():%Y-%m-%d} run")
+
+    url = choose_category(page)
+    if not url:
+        print("No category chosen; nothing to do.", file=sys.stderr)
+        sys.exit(1)
+
+    while True:
+        raw = ask("How many top-ranked products?", "20")
+        if raw.isdigit() and int(raw) > 0:
+            top = int(raw)
+            break
+        print("  Please enter a positive number.")
+
+    seller_details = ask_yes_no(
+        "Also collect each third-party seller's published business details "
+        "(company, address, phone, email, VAT)?", True)
+
+    est = top * 5.5 + (top * 0.4 * 5.5 if seller_details else 0)
+    print(f"\nPlan: top {top} products, "
+          f"{'with' if seller_details else 'without'} seller details.")
+    print(f"Rough estimate: {est/60:.1f} minutes (requests are spaced out to "
+          f"avoid being blocked).")
+    if not ask_yes_no("Start?", True):
+        print("Cancelled.")
+        sys.exit(0)
+
+    return {"who": who, "label": label, "url": url, "top": top,
+            "seller_details": seller_details}
+
+
+# --------------------------------------------------------------------------
+# Reporting
+# --------------------------------------------------------------------------
+
+def _trim(text: str | None, width: int) -> str:
+    s = (text or "-").replace("\n", " ")
+    return s if len(s) <= width else s[: width - 1] + "…"
+
+
+def print_results_table(rows: list[dict]) -> None:
+    print("\n" + "=" * 100)
+    print("RESULTS")
+    print("=" * 100)
+    header = (f"{'#':>3}  {'ASIN':<10}  {'Product':<36}  {'Price':>9}  "
+              f"{'Was':>9}  {'Fulfilment':<20}  Seller")
+    print(header)
+    print("-" * 100)
+    for r in rows:
+        rank = str(r.get("rank") or "-")
+        print(f"{rank:>3}  {r['asin']:<10}  {_trim(r['title'], 36):<36}  "
+              f"{_trim(r['price'], 9):>9}  {_trim(r['list_price'], 9):>9}  "
+              f"{_trim(r['fulfillment'], 20):<20}  {_trim(r['sold_by'], 22)}")
+
+
+def print_seller_table(rows: list[dict]) -> None:
+    """One row per distinct third-party seller, with their published details."""
+    sellers: dict[str, dict] = {}
+    for r in rows:
+        sid = r.get("seller_id")
+        if sid and sid not in sellers:
+            sellers[sid] = r
+    if not sellers:
+        return
+
+    print("\n" + "=" * 100)
+    print(f"THIRD-PARTY SELLERS ({len(sellers)})")
+    print("=" * 100)
+    for sid, r in sellers.items():
+        listings = sum(1 for x in rows if x.get("seller_id") == sid)
+        name = r.get("business_name") or r.get("sold_by") or "-"
+        print(f"\n  {name}   ({listings} listing{'s' if listings > 1 else ''}"
+              f", store name: {r.get('sold_by') or '-'})")
+        print(f"    Seller ID  : {sid}")
+        print(f"    Profile    : {r.get('seller_url') or '-'}")
+        print(f"    Type       : {r.get('business_type') or '-'}")
+        print(f"    Reg. number: {r.get('reg_number') or '-'}")
+        print(f"    VAT number : {r.get('vat_number') or '-'}")
+        print(f"    Phone      : {r.get('phone') or '-'}")
+        print(f"    Email      : {r.get('email') or '-'}")
+        print(f"    Address    : {r.get('address') or '-'}")
+    print("\n  Fields are whatever each seller publishes; some publish only "
+          "part of them.")
+
+
+def print_summary(rows: list[dict], started: datetime, finished: datetime,
+                  out_path: Path, who: str, label: str) -> None:
+    duration = (finished - started).total_seconds()
+    ok = sum(1 for r in rows if r["status"] == "ok")
+    amz = sum(1 for r in rows if (r["fulfillment"] or "").startswith("AMZ"))
+    fba = sum(1 for r in rows if r["fulfillment"] == "FBA")
+    fbm = sum(1 for r in rows if (r["fulfillment"] or "").startswith("FBM"))
+
+    print("\n" + "=" * 100)
+    print("RUN SUMMARY")
+    print("=" * 100)
+    print(f"  Label        : {label}")
+    print(f"  Requested by : {who}")
+    print(f"  Started      : {started:%Y-%m-%d %H:%M:%S}")
+    print(f"  Finished     : {finished:%Y-%m-%d %H:%M:%S}")
+    print(f"  Duration     : {int(duration // 60)}m {int(duration % 60)}s "
+          f"({duration/max(len(rows),1):.1f}s per product)")
+    print(f"  Products     : {len(rows)} scraped, {ok} complete")
+    print(f"  Buybox owner : {amz} Amazon first-party, {fba} FBA, {fbm} FBM")
+    print(f"  Saved to     : {out_path}")
+
+    blocked = [r["asin"] for r in rows if r["status"] and "blocked" in r["status"]]
+    if blocked:
+        print(f"  ! CAPTCHA-blocked: {', '.join(blocked)} — rerun with --headed "
+              f"or larger --min-delay/--max-delay")
+
+
+def append_run_log(rows: list[dict], started: datetime, finished: datetime,
+                   out_path: Path, who: str, label: str, source: str,
+                   requested: int) -> None:
+    entry = {
+        "run_label": label,
+        "requested_by": who,
+        "started_at": started.isoformat(timespec="seconds"),
+        "finished_at": finished.isoformat(timespec="seconds"),
+        "duration_sec": round((finished - started).total_seconds(), 1),
+        "source": source,
+        "requested_count": requested,
+        "scraped_count": len(rows),
+        "ok_count": sum(1 for r in rows if r["status"] == "ok"),
+        "third_party_count": len({r["seller_id"] for r in rows if r["seller_id"]}),
+        "amazon_count": sum(1 for r in rows
+                            if (r["fulfillment"] or "").startswith("AMZ")),
+        "output_file": str(out_path),
+    }
+    is_new = not RUN_LOG.exists()
+    with open(RUN_LOG, "a", newline="", encoding="utf-8-sig") as f:
+        w = csv.DictWriter(f, fieldnames=RUN_LOG_FIELDS)
+        if is_new:
+            w.writeheader()
+        w.writerow(entry)
+    print(f"  Run log      : {RUN_LOG}")
+
+
+def safe_filename(label: str) -> str:
+    slug = re.sub(r"[^\w\-]+", "_", label).strip("_").lower() or "run"
+    return f"{slug}_{datetime.now():%Y%m%d_%H%M%S}.csv"
+
+
+# --------------------------------------------------------------------------
+
 def main():
     args = parse_args()
     asins = load_asins(args)
-    if not asins and not args.bestsellers and not args.list_categories:
-        print("没有可抓取的 ASIN。用法见 --help", file=sys.stderr)
-        sys.exit(1)
-
-    out_path = args.output or f"results_{datetime.now():%Y%m%d_%H%M%S}.csv"
-    rows = []
+    interactive = args.interactive or (
+        not asins and not args.bestsellers and not args.list_categories
+    )
 
     with sync_playwright() as pw:
         browser = pw.chromium.launch(
@@ -521,31 +767,56 @@ def main():
         if args.list_categories:
             cats = list_categories(page)
             if cats:
-                print(f"共 {len(cats)} 个类目榜单:\n")
+                print(f"{len(cats)} category lists:\n")
                 for name, href in cats:
                     print(f"  {name:<34} {href}")
-                print("\n用法: scrape.py --bestsellers <上面任一 URL> --top 30")
+                print("\nUsage: scrape.py --bestsellers <one of the URLs above> "
+                      "--top 30")
             else:
-                print("! 没能取到类目列表(可能被拦截或页面结构变化)", file=sys.stderr)
+                print("! Could not load categories (blocked, or layout changed)",
+                      file=sys.stderr)
             browser.close()
             return
 
+        who = args.by or "n/a"
+        label = args.label or f"{datetime.now():%Y-%m-%d} run"
+        bestsellers_url, top, seller_details = (
+            args.bestsellers, args.top, args.seller_details
+        )
+
+        if interactive:
+            settings = run_interactive(args, page)
+            who, label = settings["who"], settings["label"]
+            bestsellers_url, top = settings["url"], settings["top"]
+            seller_details = settings["seller_details"]
+
+        started = datetime.now()
+        out_path = Path(args.output) if args.output else (
+            Path.cwd() / safe_filename(label)
+        )
+        rows: list[dict] = []
+
+        print(f"\nStarted at {started:%H:%M:%S}")
         if set_delivery_location(page, args.zip):
-            print(f"配送地址已设为法国 {args.zip}")
+            print(f"Delivery address set to France {args.zip}")
         else:
-            print("! 配送地址设置失败,继续抓取 — 不可配送到默认地区的商品可能显示无价格",
+            print("! Could not set the delivery address; continuing — products "
+                  "that cannot ship to the default region may show no price",
                   file=sys.stderr)
 
         targets: list[tuple[int | None, str]] = [(None, a) for a in asins]
-        if args.bestsellers:
-            print(f"抓取榜单: {args.bestsellers} (前 {args.top} 名)")
-            ranked = collect_bestsellers(page, args.bestsellers, args.top)
-            print(f"榜单上找到 {len(ranked)} 个产品")
+        source = "asin list"
+        if bestsellers_url:
+            source = bestsellers_url
+            print(f"\nList: {bestsellers_url} (top {top})")
+            ranked = collect_bestsellers(page, bestsellers_url, top)
+            print(f"Found {len(ranked)} products on the list\n")
             known = {a for _, a in targets}
             targets += [(r, a) for r, a in ranked if a not in known]
 
         if not targets:
-            print("没有可抓取的产品(见上方提示),未生成文件", file=sys.stderr)
+            print("Nothing to scrape (see the message above); no file written",
+                  file=sys.stderr)
             browser.close()
             sys.exit(1)
 
@@ -554,22 +825,25 @@ def main():
             print(f"[{i}/{len(targets)}] {prefix}{asin} ...", end=" ", flush=True)
             row = scrape_one(page, asin)
             row["rank"] = rank
+            row["run_label"] = label
+            row["requested_by"] = who
+            row["run_started_at"] = started.isoformat(timespec="seconds")
             rows.append(row)
             print(f"{row['status']} | {row['price'] or '-'} | "
-                  f"{row['fulfillment'] or '-'} | vendu par: {row['sold_by'] or '-'}")
+                  f"{row['fulfillment'] or '-'} | sold by: {row['sold_by'] or '-'}")
             if i < len(targets):
                 time.sleep(random.uniform(args.min_delay, args.max_delay))
 
-        if args.seller_details:
+        if seller_details:
             seller_ids = list(dict.fromkeys(
                 r["seller_id"] for r in rows if r["seller_id"]
             ))
-            print(f"\n抓取 {len(seller_ids)} 个第三方卖家的资料页 ...")
+            print(f"\nFetching {len(seller_ids)} third-party seller profile(s) ...")
             cache: dict[str, dict] = {}
             for j, sid in enumerate(seller_ids, 1):
                 time.sleep(random.uniform(args.min_delay, args.max_delay))
                 cache[sid] = scrape_seller_details(page, sid)
-                name = cache[sid].get("business_name") or "未取到"
+                name = cache[sid].get("business_name") or "not published"
                 print(f"  [{j}/{len(seller_ids)}] {sid}: {name}")
             for r in rows:
                 if r["seller_id"] in cache:
@@ -577,16 +851,18 @@ def main():
 
         browser.close()
 
+    finished = datetime.now()
     with open(out_path, "w", newline="", encoding="utf-8-sig") as f:
         w = csv.DictWriter(f, fieldnames=FIELDS)
         w.writeheader()
         w.writerows(rows)
 
-    ok = sum(1 for r in rows if r["status"] == "ok")
-    print(f"\n完成: {ok}/{len(rows)} 成功 → {out_path}")
-    blocked = [r["asin"] for r in rows if r["status"] and "blocked" in r["status"]]
-    if blocked:
-        print(f"被验证码拦截: {', '.join(blocked)} — 建议加 --headed 重跑或增大延迟")
+    print_results_table(rows)
+    if seller_details:
+        print_seller_table(rows)
+    print_summary(rows, started, finished, out_path, who, label)
+    append_run_log(rows, started, finished, out_path, who, label, source,
+                   top if bestsellers_url else len(asins))
 
 
 if __name__ == "__main__":
