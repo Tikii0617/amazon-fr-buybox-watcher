@@ -51,12 +51,16 @@ python3 -m venv .venv
 # 或从文件批量读
 .venv/bin/python scrape.py --file asins.txt -o results.csv
 
-# 榜单模式:抓 Best Sellers 总榜前 20 名(排名+链接+价格+卖家)
-.venv/bin/python scrape.py --bestsellers
+# 先列出全部 38 个类目榜单及其 URL
+.venv/bin/python scrape.py --list-categories
 
-# 指定类目榜单、前 30 名,并附带卖家资料页信息
+# 抓某个类目榜单前 30 名(排名+链接+价格+卖家),并附带卖家资料页信息
 .venv/bin/python scrape.py --bestsellers "https://www.amazon.fr/gp/bestsellers/beauty/" \
     --top 30 --seller-details
+
+# 子类目同样支持(URL 里带 node id),超过一页会自动翻页
+.venv/bin/python scrape.py --bestsellers \
+    "https://www.amazon.fr/gp/bestsellers/beauty/211038031/" --top 45
 
 # 被风控时:显示浏览器窗口观察,并加大请求间隔
 .venv/bin/python scrape.py --file asins.txt --headed --min-delay 6 --max-delay 12
@@ -66,8 +70,17 @@ python3 -m venv .venv
 
 - **配送地址**:启动时自动把会话的配送地址设为法国邮编(`--zip`,默认 75001)。
   不设的话非法国 IP 会话默认地址可能在国外,不可配送的商品会被隐藏 Buybox 价格。
-- **榜单模式** `--bestsellers [URL]`:抓 Best Sellers 页(默认总榜,可传任意类目
-  榜单 URL),自动滚动加载,提取排名和 ASIN 后逐个抓产品页,`--top` 控制数量。
+- **榜单模式** `--bestsellers URL`:抓某个类目的排行榜,自动滚动加载 + 翻页,
+  提取真实排名和 ASIN 后逐个抓产品页,`--top` 控制数量。
+  - **必须指定类目 URL**。榜单首页(`/gp/bestsellers/`)是类目导航页,商品只在
+    各类目轮播里、排名按类目重复 1–5,不是连续排行榜;脚本会识别并提示改用
+    类目 URL,而不是返回一串假排名。
+  - 父类目(`/bestsellers/beauty/`)和子类目(`/bestsellers/beauty/211038031/`)
+    都支持。用 `--list-categories` 列出全部 38 个父类目的 URL;子类目 URL 可从
+    类目页左侧导航栏复制。
+  - 每页实际只渲染约 38 个条目(Amazon 侧行为,非满 50),所以 `--top` 大于 38
+    时会自动翻页,最多翻 5 页。取到的数量少于请求时会明确提示。
+  - 类目 URL 无效(node id 不存在、路径写错)时会明确报错,不会静默返回空。
 - **卖家资料** `--seller-details`:对每个第三方卖家额外抓一次资料页
   (`/sp?seller=ID`),提取欧盟 DSA 要求公示的企业信息:公司名、经营类型、
   工商注册号、VAT 号、电话、邮箱、营业地址。同一卖家只抓一次;各字段以卖家

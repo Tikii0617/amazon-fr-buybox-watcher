@@ -4,8 +4,8 @@
 用法:
     python scrape.py B0XXXXXXXX B0YYYYYYYY        # 直接传 ASIN
     python scrape.py --file asins.txt             # 从文件读(每行一个 ASIN,# 开头为注释)
-    python scrape.py --bestsellers                # 抓总榜 Top 20 的链接+卖家信息
-    python scrape.py --bestsellers URL --top 30   # 抓指定类目榜单前 30 名
+    python scrape.py --list-categories            # 列出全部类目榜单 URL
+    python scrape.py --bestsellers CAT_URL --top 30   # 抓某类目榜单前 30 名(自动翻页)
     python scrape.py --file asins.txt --headed    # 显示浏览器窗口(被风控时用这个观察)
     python scrape.py --file asins.txt -o out.csv  # 指定输出文件
 
@@ -48,9 +48,12 @@ def parse_args():
     p.add_argument("--file", help="包含 ASIN 的文件,每行一个")
     p.add_argument("--bestsellers", nargs="?", const=DEFAULT_BESTSELLERS_URL,
                    metavar="URL",
-                   help="抓取畅销榜:不带值抓总榜,或传某类目榜单 URL")
+                   help="抓取某个类目的畅销榜(需传类目榜单 URL;"
+                        "用 --list-categories 查看可用 URL)")
     p.add_argument("--top", type=int, default=20,
                    help="榜单模式下抓前几名(默认 20)")
+    p.add_argument("--list-categories", action="store_true",
+                   help="列出所有类目榜单及其 URL 后退出")
     p.add_argument("-o", "--output", default=None, help="输出 CSV 路径")
     p.add_argument("--headed", action="store_true", help="显示浏览器窗口")
     p.add_argument("--min-delay", type=float, default=3.0)
@@ -89,16 +92,19 @@ def text_or_none(page, selector: str) -> str | None:
     return None
 
 
-def accept_cookies(page):
-    for sel in ("#sp-cc-accept", "input[name='accept']"):
+def dismiss_cookies(page) -> bool:
+    """关掉 cookie 同意横幅。优先点"拒绝全部"(只保留必要 cookie),
+    没有该按钮时才退回"接受"。横幅不处理会挡住榜单内容渲染。"""
+    for sel in ("#sp-cc-rejectall-link", "#sp-cc-accept", "input[name='accept']"):
         btn = page.query_selector(sel)
         if btn:
             try:
                 btn.click(timeout=3000)
-                page.wait_for_timeout(800)
+                page.wait_for_timeout(1200)
+                return True
             except Exception:
                 pass
-            return
+    return False
 
 
 def set_delivery_location(page, zip_code: str, attempts: int = 3) -> bool:
@@ -108,7 +114,7 @@ def set_delivery_location(page, zip_code: str, attempts: int = 3) -> bool:
         try:
             page.goto("https://www.amazon.fr/", timeout=45000,
                       wait_until="domcontentloaded")
-            accept_cookies(page)
+            dismiss_cookies(page)
             if is_blocked(page):
                 return False
             # 已经是目标邮编就不用再设了
@@ -146,22 +152,29 @@ def set_delivery_location(page, zip_code: str, attempts: int = 3) -> bool:
     return False
 
 
-def collect_bestsellers(page, url: str, top_n: int) -> list[tuple[int, str]]:
-    """抓榜单页,返回 [(排名, ASIN), ...],按排名升序,最多 top_n 个。"""
-    page.goto(url, timeout=45000, wait_until="domcontentloaded")
-    accept_cookies(page)
-    if is_blocked(page):
-        print("! 榜单页被验证码拦截", file=sys.stderr)
-        return []
-    # 榜单是懒加载的,滚动几次把 50 名都加载出来
-    for _ in range(6):
-        page.mouse.wheel(0, 2500)
-        page.wait_for_timeout(700)
+def scroll_until_loaded(page, item_sel: str = "#gridItemRoot",
+                        max_rounds: int = 25) -> int:
+    """榜单是懒加载的,滚到底直到数量不再增长。返回最终 item 数。"""
+    prev, stable = -1, 0
+    for _ in range(max_rounds):
+        page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+        page.wait_for_timeout(900)
+        n = len(page.query_selector_all(item_sel))
+        if n == prev:
+            stable += 1
+            if stable >= 3:
+                break
+        else:
+            stable = 0
+        prev = n
+    return max(prev, 0)
 
+
+def parse_bestseller_page(page) -> list[tuple[int, str]]:
+    """从当前榜单页提取 [(排名, ASIN), ...]。"""
     results: list[tuple[int, str]] = []
     seen: set[str] = set()
     for item in page.query_selector_all("#gridItemRoot"):
-        rank_el = item.query_selector(".zg-bdg-text")
         link = item.query_selector("a[href*='/dp/']")
         if not link:
             continue
@@ -169,19 +182,116 @@ def collect_bestsellers(page, url: str, top_n: int) -> list[tuple[int, str]]:
         if not m or m.group(1) in seen:
             continue
         rank = None
+        rank_el = item.query_selector(".zg-bdg-text")
         if rank_el:
             rm = re.search(r"\d+", rank_el.inner_text())
             rank = int(rm.group()) if rm else None
         seen.add(m.group(1))
         results.append((rank or len(results) + 1, m.group(1)))
+    return results
 
-    if not results:  # 页面结构变了就退回正则兜底,按出现顺序编排名
-        for i, asin in enumerate(
-            dict.fromkeys(re.findall(r"/dp/([A-Z0-9]{10})", page.content())), 1
-        ):
-            results.append((i, asin))
 
-    results.sort(key=lambda x: x[0])
+def next_page_url(page) -> str | None:
+    """榜单底部的"下一页"链接;已是最后一页返回 None。"""
+    last = page.query_selector("li.a-last")
+    if not last or "a-disabled" in (last.get_attribute("class") or ""):
+        return None
+    link = last.query_selector("a")
+    href = link.get_attribute("href") if link else None
+    if not href:
+        return None
+    return href if href.startswith("http") else "https://www.amazon.fr" + href
+
+
+def list_categories(page) -> list[tuple[str, str]]:
+    """从榜单首页抓取所有类目榜单入口,返回 [(类目名, URL), ...]。"""
+    try:
+        page.goto(DEFAULT_BESTSELLERS_URL, timeout=45000,
+                  wait_until="domcontentloaded")
+    except PWTimeout:
+        return []
+    if dismiss_cookies(page):
+        page.goto(DEFAULT_BESTSELLERS_URL, timeout=45000,
+                  wait_until="domcontentloaded")
+    page.wait_for_timeout(1500)
+    # 同一类目会被多个链接指向("Voir plus"等),按 URL 去重并保留有意义的名字
+    by_url: dict[str, str] = {}
+    for a in page.query_selector_all("a[href*='bestsellers/']"):
+        href = (a.get_attribute("href") or "").split("?")[0].split("/ref")[0]
+        name = re.sub(r"\s+", " ", (a.inner_text() or "").strip())
+        if not name or not re.search(r"/bestsellers/[a-z0-9_-]+/?$", href):
+            continue
+        if not href.startswith("http"):
+            href = "https://www.amazon.fr" + href
+        href = href.rstrip("/") + "/"
+        if href not in by_url or by_url[href].lower().startswith("voir plus"):
+            by_url[href] = name
+    return sorted(((n, u) for u, n in by_url.items()), key=lambda x: x[0])
+
+
+def is_directory_page(page) -> bool:
+    """榜单首页是类目导航页:商品只在各类目轮播里(排名按类目重复 1-5),
+    不是一个连续排行榜,不能当榜单解析。"""
+    return (not page.query_selector("#gridItemRoot")) and bool(
+        page.query_selector(".a-carousel-card .p13n-sc-uncoverable-faceout")
+    )
+
+
+def collect_bestsellers(page, url: str, top_n: int,
+                        max_pages: int = 5) -> list[tuple[int, str]]:
+    """抓榜单(自动翻页直到凑够 top_n),返回按排名升序的 [(排名, ASIN), ...]。
+
+    榜单每页实际渲染约 38 个(Amazon 侧行为,非全部 50),所以 top_n 更大时
+    必须翻页。类目无效或页面结构变化时返回空列表并打印原因。
+    """
+    collected: dict[str, int] = {}   # asin -> rank
+    page_url, pages = url, 0
+
+    while page_url and pages < max_pages and len(collected) < top_n:
+        try:
+            page.goto(page_url, timeout=45000, wait_until="domcontentloaded")
+        except PWTimeout:
+            print(f"! 榜单页加载超时: {page_url}", file=sys.stderr)
+            break
+        if dismiss_cookies(page):
+            # 点掉横幅会触发跳转,重新载入本页再解析
+            try:
+                page.goto(page_url, timeout=45000, wait_until="domcontentloaded")
+            except PWTimeout:
+                print(f"! 榜单页重载超时: {page_url}", file=sys.stderr)
+                break
+        if is_blocked(page):
+            print("! 榜单页被验证码拦截", file=sys.stderr)
+            break
+        pages += 1
+
+        if "introuvable" in (page.title() or "").lower():
+            print(f"! 榜单 URL 无效(页面不存在): {page_url}", file=sys.stderr)
+            break
+
+        if pages == 1 and is_directory_page(page):
+            print("! 这是榜单首页(类目导航页),不是某个类目的排行榜 —— "
+                  "它只按类目展示轮播,排名会重复。\n"
+                  "  请指定一个类目榜单 URL,例如:\n"
+                  "    --bestsellers https://www.amazon.fr/gp/bestsellers/beauty/\n"
+                  "  用 --list-categories 可列出全部类目及其 URL。",
+                  file=sys.stderr)
+            break
+
+        scroll_until_loaded(page)
+        batch = parse_bestseller_page(page)
+        if not batch:
+            print(f"! 第 {pages} 页没解析到商品 — 类目 URL 可能无效,"
+                  f"或页面结构已变化: {page_url}", file=sys.stderr)
+            break
+        for rank, asin in batch:
+            collected.setdefault(asin, rank)
+        page_url = next_page_url(page)
+
+    results = sorted(((r, a) for a, r in collected.items()), key=lambda x: x[0])
+    if results and len(results) < top_n:
+        print(f"  提示: 榜单共取到 {len(results)} 个(少于请求的 {top_n}),"
+              f"已翻 {pages} 页 — 该类目可用条目就这么多")
     return results[:top_n]
 
 
@@ -351,7 +461,7 @@ def scrape_one(page, asin: str) -> dict:
         row["status"] = "timeout"
         return row
 
-    accept_cookies(page)
+    dismiss_cookies(page)
 
     if is_blocked(page):
         row["status"] = "blocked(验证码)"
@@ -385,7 +495,7 @@ def scrape_one(page, asin: str) -> dict:
 def main():
     args = parse_args()
     asins = load_asins(args)
-    if not asins and not args.bestsellers:
+    if not asins and not args.bestsellers and not args.list_categories:
         print("没有可抓取的 ASIN。用法见 --help", file=sys.stderr)
         sys.exit(1)
 
@@ -408,6 +518,18 @@ def main():
         )
         page = ctx.new_page()
 
+        if args.list_categories:
+            cats = list_categories(page)
+            if cats:
+                print(f"共 {len(cats)} 个类目榜单:\n")
+                for name, href in cats:
+                    print(f"  {name:<34} {href}")
+                print("\n用法: scrape.py --bestsellers <上面任一 URL> --top 30")
+            else:
+                print("! 没能取到类目列表(可能被拦截或页面结构变化)", file=sys.stderr)
+            browser.close()
+            return
+
         if set_delivery_location(page, args.zip):
             print(f"配送地址已设为法国 {args.zip}")
         else:
@@ -421,6 +543,11 @@ def main():
             print(f"榜单上找到 {len(ranked)} 个产品")
             known = {a for _, a in targets}
             targets += [(r, a) for r, a in ranked if a not in known]
+
+        if not targets:
+            print("没有可抓取的产品(见上方提示),未生成文件", file=sys.stderr)
+            browser.close()
+            sys.exit(1)
 
         for i, (rank, asin) in enumerate(targets, 1):
             prefix = f"#{rank} " if rank else ""
