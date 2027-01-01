@@ -1,0 +1,23 @@
+name: Seller Scout tests
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Run offline tests
+        run: node --test seller-scout/*.test.* extension/tests/*.test.js
+      - name: Replay seller-contact requirements
+        run: node seller-scout/intent-eval.mjs
+      - name: Replay dated search requests and contact exclusions
+        run: node seller-scout/chart-eval.mjs

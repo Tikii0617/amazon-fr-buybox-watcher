@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Amazon.fr bestseller & buybox scraper.
+"""Amazon.fr Best Sellers and Buy Box Watcher.
 
 Interactive mode (conversational agent):
     python scrape.py                              # asks for your name, a run
@@ -14,7 +14,7 @@ Command-line mode:
     python scrape.py --file asins.txt -o out.csv  # choose the output file
 
 Output: a CSV with rank, ASIN, title, price, list price, seller, shipper,
-fulfilment type (AMZ/FBA/FBM), availability and timestamps -- plus a summary
+fulfillment type (AMZ/FBA/FBM), availability and timestamps -- plus a summary
 table printed to the terminal and a line appended to the run log.
 """
 
@@ -56,10 +56,10 @@ RUN_LOG_FIELDS = [
 
 def parse_args():
     p = argparse.ArgumentParser(
-        description="Scrape amazon.fr prices, buybox ownership and seller details"
+        description="Check Amazon.fr prices, Buy Box sellers and business profiles"
     )
-    p.add_argument("asins", nargs="*", help="ASINs to scrape")
-    p.add_argument("--file", help="file with one ASIN per line")
+    p.add_argument("asins", nargs="*", help="ASINs to check")
+    p.add_argument("--file", help="Read one ASIN per line from a file")
     p.add_argument("--bestsellers", nargs="?", const=DEFAULT_BESTSELLERS_URL,
                    metavar="URL",
                    help="scrape a category bestseller list (pass a category URL; "
@@ -75,10 +75,10 @@ def parse_args():
     p.add_argument("--by", default=None, help="who requested this run")
     p.add_argument("-o", "--output", default=None, help="output CSV path")
     p.add_argument("--headed", action="store_true", help="show the browser window")
-    p.add_argument("--min-delay", type=float, default=3.0)
-    p.add_argument("--max-delay", type=float, default=8.0)
+    p.add_argument("--min-delay", type=float, default=3.0, help="Minimum pause between requests in seconds (default 3)")
+    p.add_argument("--max-delay", type=float, default=8.0, help="Maximum pause between requests in seconds (default 8)")
     p.add_argument("--zip", default="75001",
-                   help="French postcode for the delivery address (default 75001)")
+                   help="French postal code for the delivery address (default 75001)")
     p.add_argument("--seller-details", action="store_true",
                    help="also scrape each third-party seller's profile page "
                         "(company name, address, phone, email, VAT); one visit "
@@ -418,7 +418,7 @@ SELLER_LABELS = {
 
 
 def scrape_seller_details(page, seller_id: str) -> dict:
-    """Scrape the business information a seller must publish under EU rules."""
+    """Read the business details shown on a public seller profile."""
     out = {v: None for v in SELLER_LABELS.values()}
     out["address"] = None
     container = None
@@ -579,7 +579,7 @@ def choose_category(page) -> str | None:
             return answer
         if answer.isdigit() and 1 <= int(answer) <= len(cats):
             name, url = cats[int(answer) - 1]
-            print(f"  -> {name}: {url}")
+            print(f"  {name}  {url}")
             return url
         print("  Please enter a number from the list, or a full URL.")
 
@@ -587,19 +587,19 @@ def choose_category(page) -> str | None:
 def run_interactive(args, page) -> dict:
     """Ask the questions and return the settings for this run."""
     print("=" * 62)
-    print("  Amazon.fr Bestseller & Buybox Agent")
+    print("  Seller Scout | Amazon.fr Buy Box Watcher")
     print("=" * 62)
 
     who = ask("\nWhat should I call you?", "there")
-    print(f"\nHi {who}. I'll pull a category's bestseller list and report the "
-          f"price and who owns the buybox for each product.")
+    print(f"\nHi {who}. I will check the top products in your category and report the "
+          f"current price and Buy Box seller for each one.")
 
-    label = ask("\nGive this run a label (used in the log and filename)",
+    label = ask("\nRun label for the log and output filename",
                 f"{datetime.now():%Y-%m-%d} run")
 
     url = choose_category(page)
     if not url:
-        print("No category chosen; nothing to do.", file=sys.stderr)
+        print("No category selected. The run has stopped.", file=sys.stderr)
         sys.exit(1)
 
     while True:
@@ -640,7 +640,7 @@ def print_results_table(rows: list[dict]) -> None:
     print("RESULTS")
     print("=" * 100)
     header = (f"{'#':>3}  {'ASIN':<10}  {'Product':<36}  {'Price':>9}  "
-              f"{'Was':>9}  {'Fulfilment':<20}  Seller")
+              f"{'Was':>9}  {'Fulfillment':<20}  Seller")
     print(header)
     print("-" * 100)
     for r in rows:
@@ -698,7 +698,7 @@ def print_summary(rows: list[dict], started: datetime, finished: datetime,
     print(f"  Duration     : {int(duration // 60)}m {int(duration % 60)}s "
           f"({duration/max(len(rows),1):.1f}s per product)")
     print(f"  Products     : {len(rows)} scraped, {ok} complete")
-    print(f"  Buybox owner : {amz} Amazon first-party, {fba} FBA, {fbm} FBM")
+    print(f"  Buy Box owner : {amz} Amazon first-party, {fba} FBA, {fbm} FBM")
     print(f"  Saved to     : {out_path}")
 
     blocked = [r["asin"] for r in rows if r["status"] and "blocked" in r["status"]]
@@ -815,7 +815,7 @@ def main():
             targets += [(r, a) for r, a in ranked if a not in known]
 
         if not targets:
-            print("Nothing to scrape (see the message above); no file written",
+            print("No products to check. No file was written.",
                   file=sys.stderr)
             browser.close()
             sys.exit(1)

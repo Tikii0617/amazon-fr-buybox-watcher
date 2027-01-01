@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Seller Scout · Best Sellers</title><link rel="stylesheet" href="style.css"></head>
+<body>
+<header><nav><div class="brand"><svg viewBox="0 0 36 36" width="32" height="32" fill="none" aria-hidden="true"><rect width="36" height="36" rx="10" fill="#F8B850"/><circle cx="15.5" cy="15.5" r="9" stroke="#142738" stroke-width="3"/><path d="M22 22l7 7M12 19v-3m4 3v-7m4 7v-5" stroke="#142738" stroke-width="2.4" stroke-linecap="round"/></svg>Seller Scout</div><span class="product">Amazon Best Sellers</span><i></i>
+<button id="info" data-k="guide"></button></nav></header>
+<main>
+<div class="row heading"><div><h1 data-k="headline"></h1><p data-k="sub"></p></div><div class="row"><button id="history" data-k="history"></button><button id="demo" data-k="example"></button><button id="import" data-k="upload"></button><input id="file" type="file" accept=".csv,text/csv" hidden></div></div>
+<div class="box" id="live" hidden>
+<div class="line">
+<label><span data-k="market"></span><select id="market"></select></label>
+<label class="grow"><span data-k="category"></span><input type="text" list="categories" id="category" value="Garden" maxlength="150" autocomplete="off"><datalist id="categories"></datalist></label>
+<label><span data-k="goal"></span><input type="number" id="target" min="1" max="100" step="1" value="10"></label>
+<button class="main" id="run" data-k="start"></button></div>
+<div class="row options"><label class="check"><input type="checkbox" id="need" checked><span data-k="require"></span></label>
+<i></i><span class="meta" id="provider"></span></div>
+<details id="prefs"><summary data-k="settings"></summary>
+<div class="line"><label><span data-k="mode"></span><select id="mode"><option value="amazon" data-k="browserMode"></option><option value="keepa">Keepa API</option></select></label>
+<label><span data-k="limit"></span><input type="number" id="max" min="1" max="100" value="100"></label>
+<label class="grow" hidden id="keybox"><span data-k="keyLabel"></span><input id="key" type="password" autocomplete="off" spellcheck="false"></label></div>
+<p id="pay" hidden></p><p data-k="categoryHelp"></p>
+</details><p data-k="access" id="access"></p><div class="meter"><div id="fill"></div></div></div>
+<div class="box" id="offline" hidden><strong data-k="offline"></strong><p data-k="desktop"></p></div>
+<details id="enrichment" class="box" hidden><summary data-k="webSettings"></summary>
+<p data-k="share"></p>
+<div class="line">
+<label class="check"><input type="checkbox" id="webOn"><span data-k="enable"></span></label>
+<label class="grow"><span data-k="webKey"></span><input type="password" id="tkey" autocomplete="off" spellcheck="false"></label>
+<label><span data-k="budgetLimit"></span><input type="number" min="1" max="100" value="10" id="budget"></label>
+<button id="enrich" data-k="enrich"></button></div><p data-k="localOnly"></p></details>
+<div class="row statusline"><div id="source"></div><div role="status" id="status"></div></div>
+<p class="resultnote" id="evidenceNote" hidden></p>
+<div class="stats" id="numbers"></div>
+<div class="row filters">
+<input type="search" id="query"><select id="reach" aria-label="Contact type"><option data-k="any"></option><option data-k="yes"></option><option data-k="no"></option><option data-k="routes"></option><option data-k="attention"></option></select>
+<button id="omit" data-k="skip"></button><i></i><button id="export" class="main" data-k="export"></button>
+</div>
+<div class="grid">
+<section class="box list">
+<div class="row section"><h2 id="count"></h2><small data-k="sort"></small></div>
+<div id="leads"></div><div id="pager" class="row"></div>
+</section>
+<aside class="box" id="details"></aside>
+</div>
+<details class="box" id="review"><summary id="reviewTitle"></summary><div id="reviewList"></div></details>
+<footer data-k="foot"></footer>
+</main><dialog id="pop"></dialog>
+<script src="core.js"></script><script src="directory.js"></script><script src="contacts.js"></script><script src="discover.js"></script><script src="keepa.js"></script><script src="agent.js"></script><script src="reader.js"></script><script src="browser.js"></script><script src="text.js"></script><script src="demo.js"></script><script src="ui.js"></script>
+</body></html>

@@ -1,0 +1,25 @@
+{
+  "manifest_version": 3,
+  "name": "Seller Scout · Amazon",
+  "version": "2.3.0",
+  "description": "Discover Amazon sellers by country and category. Optional Keepa data and opt-in Tavily website contact research.",
+  "action": {
+    "default_title": "Seller Scout"
+  },
+  "background": {
+    "service_worker": "launch.js"
+  },
+  "permissions": [
+    "scripting"
+  ],
+  "optional_host_permissions": [
+    "https://www.amazon.fr/*",
+    "https://www.amazon.de/*",
+    "https://www.amazon.es/*",
+    "https://www.amazon.it/*",
+    "https://www.amazon.co.uk/*",
+    "https://www.amazon.com/*",
+    "https://api.keepa.com/*",
+    "https://api.tavily.com/*"
+  ]
+}

@@ -1,0 +1,27 @@
+<!doctype html><meta charset="utf-8"><title>Seller Scout · DOM fixtures</title>
+<script src="../reader.js"></script><body><h1>DOM fixtures</h1><pre id="report"></pre><script>
+/* A private iframe with static markup. No Amazon requests. */
+async function check(){
+ const frames=[];
+ async function read(kind,path,markup){
+  const frame=document.createElement('iframe');document.body.append(frame);frames.push(frame);
+  frame.contentDocument.body.innerHTML=markup;
+  const isolated=Function('document','window','location','return ('+readPublic.toString()+');')(frame.contentDocument,frame.contentWindow,new URL('https://www.amazon.fr'+path));
+  return isolated(kind,{site:'amazon.fr',remaining:1,asin:'B000000001',sid:'ABC123'})
+ }
+ function test(x,title){document.getElementById('report').textContent+=(x?'PASS ':'FAIL ')+title+'\n'}
+ let r=await read('chart','/gp/bestsellers/garden','<h1>Jardin</h1><div id="gridItemRoot"><span class="zg-bdg-text">#3</span><div data-asin="B000000001"><a href="/dp/B000000001/">Garden</a></div></div>');
+ test(r.items.length===1&&r.items[0].rank===3,'ranked ASIN');
+ r=await read('item','/dp/B000000001','<div id="productTitle">Pot</div><a id="sellerProfileTriggerId" href="https://www.amazon.fr/sp?seller=ABC123">Garden Shop</a><div id="fulfillerInfoFeature_feature_div"><span class="offer-display-feature-text-message">Amazon</span></div>');
+ test(r.seller_id==='ABC123'&&r.sold_by==='Garden Shop'&&r.fulfillment==='FBA','specific seller, independent of shipper');
+ r=await read('seller','/sp?seller=ABC123','<p>random@invalid.example</p><div id="page-section-detail-seller-info"><div>Nom commercial : ABC SARL</div><div>Numéro de téléphone : +1 202 555 0102</div><div>Adresse e-mail :</div><div>sales@abc.example</div></div>');
+ test(r.business_name==='ABC SARL'&&r.phone==='+1 202 555 0102'&&r.email==='sales@abc.example','FR labelled business data');
+ r=await read('seller','/sp?seller=ABC123','<div>random@invalid.example</div>');test(r.profile_status==='not_visible'&&!r.email,'no incidental email');
+ r=await read('seller','/sp?seller=OTHER','<div id="page-section-detail-seller-info">Email: other@abc.example</div>');test(r.error==='redirect','seller mismatch');
+ r=await read('item','/dp/B000000001','<input id="captchacharacters">');test(r.error==='challenge','stop at challenge');
+ r=await read('item','/dp/B000000001','<div id="merchant-info">Expédié et vendu par Amazon.fr</div>');test(r.fulfillment==='AMZ','Amazon retail');
+ r=await read('item','/dp/B000000001','<a id="bylineInfo">Brand shop</a><a href="/sp?seller=ABC123">Other offers</a>');test(r.status==='no_buybox','no seller from brand or related offer');
+ for(const f of frames)f.remove();
+}
+check().catch(e=>document.getElementById('report').textContent+='ERROR '+e);
+</script>

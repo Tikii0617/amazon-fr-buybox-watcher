@@ -1,0 +1,16 @@
+[
+  {
+    "action": "sample",
+    "detail": "",
+    "calls": 1,
+    "processed": 11,
+    "qualified": 3
+  },
+  {
+    "action": "met",
+    "detail": "",
+    "calls": 1,
+    "processed": 11,
+    "qualified": 3
+  }
+]

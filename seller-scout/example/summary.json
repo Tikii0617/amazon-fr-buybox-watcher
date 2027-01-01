@@ -1,0 +1,27 @@
+{
+  "source": "history",
+  "plan": null,
+  "reviewReasons": {
+    "restricted": 1,
+    "support": 1,
+    "business": 5
+  },
+  "market": "FR",
+  "category": "garden",
+  "target": 3,
+  "cn": false,
+  "mode": "business",
+  "strict": false,
+  "categoryLabel": "Garden",
+  "rankingDate": "2026-12-19",
+  "inspected": 11,
+  "uniqueSellers": 10,
+  "qualified": 3,
+  "missing": 0,
+  "amazonRetail": 0,
+  "unconfirmedItems": 0,
+  "keepaTokens": 0,
+  "webSearches": 0,
+  "webWarning": "",
+  "stop": "met"
+}

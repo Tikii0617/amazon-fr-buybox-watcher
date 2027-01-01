@@ -6,3 +6,12 @@ results.csv
 run_log.csv
 asins.txt
 .DS_Store
+.env
+.env.*
+*.pyc
+
+# Private ranking snapshots and exports
+/rankings/
+
+# Local seller search output
+/seller-scout/results/
