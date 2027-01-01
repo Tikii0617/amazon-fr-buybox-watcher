@@ -140,3 +140,35 @@ test('saved chart filters retain the original rank and exclude bird food from pl
  assert.deepEqual(seen,[today.items[1].asin,'/seller']);
  await assert.rejects(execute({...env,FOCUS:'not-a-filter'},request),/archive/);
 });
+
+import {resolveFocus,segments} from './focus.mjs';
+test('goal routing distinguishes a tool from replacement parts and seeds from bird food',()=>{
+ for(const [phrase,id] of [['chainsaws','saws'],['chainsaw chains','chains'],['replacement chains for chainsaws','chains'],['planting seeds','seeds'],['bird seed','birds'],['garden hand tools','tools']]){
+  assert.equal(resolveFocus(goal+' '+phrase),id);
+ }
+ assert.equal(resolveFocus(goal),'');
+});
+test('a contradictory or unsupported goal stops before paid work',async t=>{
+ const {env,request,seen}=setup(t);
+ for(const label of ['chainsaws','chainsaw oil','lawn mowers','bird food and seeds','exclude seeds']){
+  await assert.rejects(execute({...env,GOAL:goal+' '+label,FOCUS:'seeds'},request),/focus/);
+ }
+ assert.deepEqual(seen,[]);
+});
+test('compare segments without double counting, inventing observations or claiming sellers',()=>{
+ const s=structuredClone(current);
+ s.items[37].title='Graines de tomates';
+ s.items[0].title='Graines pour oiseaux';
+ s.items[1].title='Housse de table avec accessoires de barbecue';
+ const p=planChart('FR','garden',s,base);
+ const report=segments(p.meta,p.queue,5);
+ assert.equal(report.matched,3);assert.equal(report.multiple_matches,1);
+ assert.equal(report.unmatched,47);assert.equal(report.offers_checked,0);
+ const seeds=report.segments.find(r=>r.id==='seeds');
+ assert.equal(seeds.first_seen,1);assert.equal(seeds.evidence[0].rank,38);
+ assert.equal(seeds.minimum_shortfall,4);
+ const single=planChart('FR','garden',s,null);
+ assert.equal(segments(single.meta,single.queue,1).segments[0].first_seen,null);
+ assert.throws(()=>segments(p.meta,p.queue,0));
+ assert.throws(()=>segments({...p.meta,market:'DE'},p.queue,5));
+});

@@ -4,7 +4,7 @@ import {createInterface} from 'node:readline';
 import {readdirSync,readFileSync,realpathSync,statSync} from 'node:fs';
 import {resolve,join,relative,isAbsolute,sep} from 'node:path';
 import {dateValid,sources,categories} from './daily.mjs';
-import {focusPlan,focuses} from './focus.mjs';
+import {focusPlan,focuses,segments} from './focus.mjs';
 import {planChart,windowStart,reviewLeads,byPriority} from './strategy.mjs';
 import {evidence} from './evidence.mjs';
 import C from './core.js';
@@ -18,7 +18,7 @@ const schema=(properties,required)=>({type:'object',properties,required,addition
 const annotations={readOnlyHint:true,destructiveHint:false,openWorldHint:false};
 const tools=[
  {name:'plan_seller_search',description:'Plan an ordered ASIN list from saved charts only. No seller or contact claim. The default is the latest available pair.',
-  annotations,inputSchema:schema({market:{type:'string',enum:Object.keys(sources)},category:{type:'string',enum:categories},target,day,base:day,entrants_only:{type:'boolean'},first_seen_only:{type:'boolean'},focus:{type:'string',enum:Object.keys(focuses),description:'Filter French Garden titles within a department chart.'}},['market','category','target'])},
+  annotations,inputSchema:schema({market:{type:'string',enum:Object.keys(sources)},category:{type:'string',enum:categories},target,day,base:day,compare_segments:{type:'boolean',description:'Compare title segments in France Garden before selecting one focus. Cannot combine with focus.'},entrants_only:{type:'boolean'},first_seen_only:{type:'boolean'},focus:{type:'string',enum:Object.keys(focuses),description:'Filter French Garden titles within a department chart.'}},['market','category','target'])},
  {name:'review_seller_sample',description:'Review the fixed historical France Garden sample. Compare brand-permitted, seller-only and identifier-backed business contacts. Never contact sellers.',
   annotations,inputSchema:schema({target,mode:{type:'string',enum:['business','seller_business','verified_business']}},['target','mode'])}
 ];
@@ -54,6 +54,10 @@ function plan(a){
  }
  const history=dates.filter(d=>d<current&&d>=windowStart(current)).map(load);
  const plan=planChart(market,category,load(current),base?load(base):null,!a.entrants_only&&!a.first_seen_only,history,!!a.first_seen_only);
+ if(a.compare_segments){
+  if(a.focus!==undefined)throw Error('scope');
+  return segments(plan.meta,plan.queue,a.target);
+ }
  const {queue,meta}=focusPlan(plan.meta,plan.queue,a.focus);
  return {meta,target:a.target,minimum_shortfall:Math.max(0,a.target-queue.length),offers_checked:0,
   queue:queue.map(({title,rank_source,...info})=>info)};
@@ -70,7 +74,7 @@ async function review(a){
 const capabilities={tools:{}};
 async function handle(r){
  if(r.jsonrpc!=='2.0')throw Error('bad request');
- if(r.method==='initialize')return {protocolVersion:['2025-03-26','2025-06-18','2025-11-25','2026-07-28'].includes(r.params?.protocolVersion)?r.params.protocolVersion:'2025-11-25',capabilities,serverInfo:{name:'seller-scout-offline',version:'2.7.0'}};
+ if(r.method==='initialize')return {protocolVersion:['2025-03-26','2025-06-18','2025-11-25','2026-07-28'].includes(r.params?.protocolVersion)?r.params.protocolVersion:'2025-11-25',capabilities,serverInfo:{name:'seller-scout-offline',version:'2.8.0'}};
  if(r.method==='server/discover')return {supportedVersions:['2026-07-28'],capabilities};
  if(r.method==='tools/list')return {tools};
  if(r.method==='ping')return {};

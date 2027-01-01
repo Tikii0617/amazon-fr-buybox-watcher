@@ -4,7 +4,7 @@ const C=require('./core'),D=require('./discover'),W=require('./contacts'),K=requ
 const fs=require('node:fs'),path=require('node:path');
 const {checkLead,reviewLeads,reasons,track,recommendEmail,byPriority}=require('./strategy.mjs');
 const {planFiles}=require('./observations.mjs');
-const {focusPlan,needsCategory}=require('./focus.mjs');
+const {focusPlan,resolveFocus}=require('./focus.mjs');
 const {englishGoal,chartIntent}=require('./goal.mjs');
 function task(text){
  const parsed=englishGoal(text);
@@ -43,7 +43,9 @@ async function execute(env,request=globalThis.fetch){
  const q=task(env.GOAL),history=(env.SOURCE||'history')==='history';
  if(!history&&env.SOURCE!=='keepa')throw Error('scope');
  const intent=chartIntent(env.GOAL);
- if(needsCategory(env.GOAL)&&!env.FOCUS)throw Error('focus');
+ const focus=resolveFocus(env.GOAL,env.FOCUS);
+ if(focus&&!env.RANKING_FILE)throw Error('focus');
+ env={...env,FOCUS:focus};
  const previousIds=exclusions(env,q);
  if(intent.chart&&!env.RANKING_FILE)throw Error('archive');
  const plan=loadPlan(intent.entrants?{...env,ENTRANTS_ONLY:'true'}:env,q),actions=[];
@@ -95,7 +97,7 @@ async function execute(env,request=globalThis.fetch){
  }};
 }
 const errors={
- focus:'This request appears more specific than a department. Select an explicit FOCUS on a saved France Garden chart.',
+ focus:'Choose one supported product segment on a saved France Garden chart. Remove conflicting filters or unsupported terms.',
  exclusions:'Use a previous qualified.csv from live Amazon or Keepa on this marketplace.',
  archive:'Use Keepa with a valid dated chart and, for entrants only, an earlier chart for this market and category.',
  scope:'Enter a supported Amazon market, category and seller location. See the README for examples.',

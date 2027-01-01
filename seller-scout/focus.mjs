@@ -30,3 +30,49 @@ export function focusPlan(meta,queue,focus=''){
  return {meta:{...meta,focus,matching:matches.length},queue:matches};
 }
 export const needsCategory=text=>/园艺工具|庭院工具|花园工具|链锯|电锯|链条|播种|种子|鸟食|除草机|割草机|园艺剪|家具罩|烧烤配件|\b(?:garden(?:ing)? tools?|chain ?saws?|seeds?|bird food|patio furniture covers?|lawn ?mowers?|pruning shears?|secateurs?|outils de jardinage|pest control)\b/i.test(text);
+
+// Guard the paid runner against known conflicts. Keep multi-segment requests
+// explicit until each segment has its own budget and target.
+export function resolveFocus(goal,chosen=''){
+ const text=goal.toLowerCase().replace(/[-‐‑]/g,' ');
+ const simplified=text.replace(/\b(?:replacement )?chain ?saw chains?\b|\b(?:chains?|replacement chains?) for chain ?saws?\b/g,' replacementchain ')
+  .replace(/\bbird seeds?\b/g,' birdseed ');
+ const names={
+  chains:/\breplacementchain\b/,saws:/\bchain ?saws?\b/,
+  birds:/\b(?:birdseed|bird food|bird feed)\b/,seeds:/\bseeds?\b/,
+  covers:/\b(?:patio|garden|outdoor) furniture covers?\b/,
+  pests:/\bpest control\b/,weather:/\b(?:weather stations?|hygrometers?)\b/,
+  fire:/\bfire ?starters?\b/,bbq:/\b(?:bbq|barbecue) accessories\b/,
+  tools:/\bgarden(?:ing)? hand tools?\b/
+ };
+ const hits=Object.keys(names).filter(k=>names[k].test(simplified));
+ if(/\b(?:lawn ?mowers?|pruning shears?|secateurs?|chainsaw (?:oil|blades?|accessories|parts?)|garden(?:ing)? tools?)\b/.test(text)||
+   hits.length>1||hits.length&&chosen&&chosen!==hits[0]||
+   hits.length&&/\b(?:no|without|excluding|exclude|skip|not)\s+(?:any |all |the )?(?:\w+ ){0,2}(?:replacementchain|birdseed|seeds?|chain ?saws?|bird food|bird feed|covers?|pest control|weather stations?|hygrometers?|starters?|accessories|tools?)\b/.test(simplified)||
+   !hits.length&&needsCategory(text))throw Error('focus');
+ return chosen||hits[0]||'';
+}
+
+// One featured offer can identify at most one seller. Real yield may be
+// lower due to repeated stores, retail offers and missing identity evidence.
+export function segments(meta,queue,target){
+ if(meta.market!=='FR'||meta.category!=='garden'||!Number.isInteger(target)||target<1||target>100)throw Error('scope');
+ const covered=new Set(),overlap=new Set();
+ const rows=Object.entries(focuses).map(([id,{en}])=>{
+  const matches=focusPlan(meta,queue,id).queue;
+  for(const p of matches){
+   if(covered.has(p.asin))overlap.add(p.asin);
+   covered.add(p.asin);
+  }
+  return {id,label:en,products:matches.length,
+   first_seen:meta.base&&meta.observedDates.length>1?matches.filter(p=>p.discovery==='first_seen').length:null,
+   returning:meta.base&&meta.observedDates.length>1?matches.filter(p=>p.discovery==='returning').length:null,
+   minimum_shortfall:Math.max(0,target-matches.length),
+   evidence:matches.map(({rank,asin,phrase})=>({rank,asin,phrase}))};
+ });
+ return {market:meta.market,category:meta.category,day:meta.day,comparison:meta.base||null,
+  observed_dates:meta.observedDates,target,products:queue.length,matched:covered.size,
+  multiple_matches:overlap.size,unmatched:queue.length-covered.size,offers_checked:0,
+  note:'Title matches within the selected chart. Counts can overlap. Each ASIN can yield at most one seller. No offer has been verified.',
+  segments:rows.sort((a,b)=>b.products-a.products||a.id.localeCompare(b.id))};
+}

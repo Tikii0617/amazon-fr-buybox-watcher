@@ -8,6 +8,18 @@ This project extends the original Amazon.fr Buy Box Watcher. You can still [chec
 
 This example is a search goal. The number of qualifying sellers depends on the available offers, seller profiles and contact evidence. Seller Scout reports any shortfall and keeps uncertain matches separate.
 
+## Try a sourcing decision in 30 seconds
+
+Can five sellers be found from two ranked products? Run the offline demo with Node.js 24 from the repository root.
+
+```bash
+node seller-scout/segment-demo.mjs
+```
+
+In this synthetic example one planting seed product returned to the chart and another appeared for the first time. A third seed listing is bird food. Checking one featured offer per ASIN leaves a gap of at least three sellers. The agent keeps the requested scope and shows the evidence behind each match.
+
+For saved France Garden charts, use `node seller-scout/plan.mjs CURRENT.json EARLIER.json --segments 5` or pass `compare_segments: true` to the local MCP planner. The preview reports ten title filters, unmatched ASINs, overlaps and the minimum seller shortfall. It makes no paid calls. The local runner recognizes common English segment phrases and stops on known conflicts before checking offers. Review the preview for uncommon wording or narrower product requirements.
+
 ## Choose the right Best Sellers chart
 
 A dated department ranking and a subcategory ranking have different denominators. The local runner preserves the rank from the chart it received. French Garden title filters such as `seeds` and `birds` split similar products into research queues without creating a new chart. The [offline walkthrough](seller-scout/README.md#inspect-a-product-segment) also shows how to separate returning ASINs from first observations and exclude previously qualified seller IDs.
